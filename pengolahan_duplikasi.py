@@ -7,13 +7,14 @@ BASE_NAMA_COL = 'data1'
 BASE_EMAIL_COL = 'email'
 BASE_NIB_COL = 'data6'
 
+# Kolom tambahan untuk deduplication
+BASE_ALAMAT_COL = 'data2'
+
 
 def remove_parentheses(text):
     text = str(text)
     return re.sub(r'\s*\([^)]*\)\s*', ' ', text).strip()
 
-# Kolom tambahan untuk deduplication
-BASE_ALAMAT_COL = 'data2'
 
 def clean_nama(text):
     text = remove_parentheses(text)
@@ -22,10 +23,12 @@ def clean_nama(text):
     text = re.sub(r'\s+', ' ', text).strip()
     return text
 
+
 def normalize_email(value):
     if pd.isna(value):
         return ''
     return str(value).strip().lower()
+
 
 def normalize_nib(value):
     if pd.isna(value):
@@ -35,6 +38,7 @@ def normalize_nib(value):
         text = text[:-2]
     return re.sub(r'\D', '', text)
 
+
 def normalize_alamat(value):
     if pd.isna(value):
         return ''
@@ -43,9 +47,26 @@ def normalize_alamat(value):
     text = re.sub(r'\s+', ' ', text).strip()
     return text
 
-def get_similarity_score(name1, name2):
-    """Hitung skor kemiripan antara dua teks menggunakan fuzzy matching"""
 
+def validate_columns(df_base):
+    """Pastikan kolom yang dibutuhkan tersedia di DataFrame."""
+    required_columns = [
+        BASE_NAMA_COL,
+        BASE_EMAIL_COL,
+        BASE_NIB_COL,
+        BASE_ALAMAT_COL,
+    ]
+    missing_columns = [col for col in required_columns if col not in df_base.columns]
+
+    if missing_columns:
+        raise ValueError(
+            'Kolom berikut tidak ditemukan di data base: '
+            + ', '.join(missing_columns)
+        )
+
+
+def get_similarity_score(name1, name2):
+    """Hitung skor kemiripan antara dua teks menggunakan fuzzy matching."""
     if not name1 or not name2:
         return 0
 
@@ -55,23 +76,38 @@ def get_similarity_score(name1, name2):
     ratio = rapidfuzz.fuzz.ratio(name1, name2)
 
     return round(
-        (token_set * 0.35) +
-        (token_sort * 0.25) +
-        (partial * 0.25) +
-        (ratio * 0.15),
-        2
+        (token_set * 0.35)
+        + (token_sort * 0.25)
+        + (partial * 0.25)
+        + (ratio * 0.15),
+        2,
     )
+
 
 def remove_duplicates(df_base, similarity_threshold=90):
     """
-    Hapus duplikasi dari df_base berdasarkan kemiripan nama dan alamat (>= threshold)
-    Mengembalikan: (df_deduplicated, df_duplicates_info)
-    df_duplicates_info berisi: baris_dihapus, baris_referensi, nama_dihapus, nama_referensi, alamat_dihapus, alamat_referensi, skor_kemiripan
+    Hapus duplikasi dari df_base berdasarkan kemiripan nama dan alamat.
+
+    Parameter
+    ---------
+    df_base : pandas.DataFrame
+        Data base yang sudah dibaca dari database/PostgreSQL.
+    similarity_threshold : int | float
+        Ambang skor kemiripan untuk menandai duplikasi.
+
+    Return
+    ------
+    df_deduplicated : pandas.DataFrame
+        Data base setelah duplikasi dihapus.
+    df_duplicates_info : pandas.DataFrame
+        Informasi baris duplikasi yang dihapus.
     """
     df_base = df_base.copy()
+    validate_columns(df_base)
+
     df_base['original_index'] = range(len(df_base))
 
-    # Bersihkan nama dan alamat
+    # Bersihkan nama, alamat, email, dan NIB
     df_base['nama_clean'] = df_base[BASE_NAMA_COL].apply(clean_nama)
     df_base['alamat_clean'] = df_base[BASE_ALAMAT_COL].apply(normalize_alamat)
     df_base['email_clean'] = df_base[BASE_EMAIL_COL].apply(normalize_email)
@@ -79,19 +115,18 @@ def remove_duplicates(df_base, similarity_threshold=90):
 
     # Gabungan nama + alamat
     df_base['combined_clean'] = (
-        df_base['nama_clean'].fillna('') + ' ' +
-        df_base['alamat_clean'].fillna('')
+        df_base['nama_clean'].fillna('') + ' ' + df_base['alamat_clean'].fillna('')
     ).str.strip()
 
-    # Tandai baris yang akan dihapus dan track pasangannya
     indices_to_drop = set()
     duplicates_info = []
+
     names = df_base['nama_clean'].fillna('').tolist()
     addresses = df_base['alamat_clean'].fillna('').tolist()
     combined_texts = df_base['combined_clean'].fillna('').tolist()
     emails = df_base['email_clean'].fillna('').tolist()
     nibs = df_base['nib_clean'].fillna('').tolist()
-    
+
     for i in range(len(df_base)):
         if i in indices_to_drop:
             continue
@@ -104,17 +139,16 @@ def remove_duplicates(df_base, similarity_threshold=90):
             address_similarity = get_similarity_score(addresses[i], addresses[j])
             combined_text_similarity = get_similarity_score(
                 combined_texts[i],
-                combined_texts[j]
+                combined_texts[j],
             )
 
-            combined_similarity = (
-                name_similarity * 0.60 +
-                address_similarity * 0.25 +
-                combined_text_similarity * 0.15
+            combined_similarity = round(
+                (name_similarity * 0.60)
+                + (address_similarity * 0.25)
+                + (combined_text_similarity * 0.15),
+                2,
             )
-            combined_similarity = round(combined_similarity, 2)
 
-            # Jika kemiripan >= threshold, tandai indeks j sebagai duplikasi dari i
             email_match = emails[i] != '' and emails[i] == emails[j]
             nib_match = nibs[i] != '' and nibs[i] == nibs[j]
             is_name_address_duplicate = name_similarity >= 90 and address_similarity >= 75
@@ -159,33 +193,34 @@ def remove_duplicates(df_base, similarity_threshold=90):
                     'duplicate_reason': ', '.join(duplicate_reasons),
                 })
 
-    # Simpan informasi duplikasi
     df_duplicates_info = pd.DataFrame(duplicates_info)
-
-    # Hapus duplikasi dan reset index
     df_deduplicated = df_base.drop(index=list(indices_to_drop)).reset_index(drop=True)
 
     return df_deduplicated, df_duplicates_info
 
-def load_base_data(path, sheet_base='Sheet1'):
-    """Load base data dari Excel"""
-    df_base = pd.read_excel(path, sheet_name=sheet_base)
-    return df_base
 
-def process_deduplication(path, sheet_base='Sheet1', similarity_threshold=90):
+def process_deduplication(df_base, similarity_threshold=90):
     """
-    Main function untuk menjalankan deduplication
-    Mengembalikan (df_deduplicated, df_removed)
-    """
-    df_base = load_base_data(path, sheet_base)
+    Main function untuk menjalankan deduplication dari DataFrame.
 
-    df_deduplicated, df_removed = remove_duplicates(df_base, similarity_threshold=similarity_threshold)
+    Gunakan fungsi ini setelah data base dibaca dari PostgreSQL, contoh:
+
+        df_base = pd.read_sql('SELECT * FROM data_base', engine)
+        df_deduplicated, df_removed = process_deduplication(df_base)
+    """
+    if not isinstance(df_base, pd.DataFrame):
+        raise TypeError('Parameter df_base harus berupa pandas DataFrame, bukan path Excel.')
+
+    df_deduplicated, df_removed = remove_duplicates(
+        df_base,
+        similarity_threshold=similarity_threshold,
+    )
 
     return df_deduplicated, df_removed
 
+
 if __name__ == '__main__':
-    excel_path = r'data\hasil_fasih_api dan target.xlsx'
-    df_deduplicated, removed = process_deduplication(excel_path)
-    print(f'Duplikasi dihapus: {removed}')
-    print(f'Total baris base: {len(df_deduplicated)}')
-    print(df_deduplicated.head())
+    print(
+        'Modul ini sekarang menerima DataFrame dari database. '\
+        'Panggil process_deduplication(df_base), bukan path Excel.'
+    )

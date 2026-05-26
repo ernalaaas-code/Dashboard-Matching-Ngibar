@@ -2,20 +2,21 @@ import pandas as pd
 import re
 import rapidfuzz
 
-# Kolom yang dipakai untuk matching
+# Kolom yang dipakai untuk matching pada tabel base
 BASE_NAMA_COL = 'data1'
 BASE_EMAIL_COL = 'email'
-BASE_EMAIL_COL2= 'data4'
+BASE_EMAIL_COL2 = 'data4'
 BASE_NIB_COL = 'data6'
+
+# Kolom yang dipakai untuk matching pada tabel target
+TARGET_NAMA_COL = 'Nama'
+TARGET_EMAIL_COL = 'email'
+TARGET_NIB_COL = 'NIB'
 
 
 def remove_parentheses(text):
     text = str(text)
     return re.sub(r'\s*\([^)]*\)\s*', ' ', text).strip()
-
-TARGET_NAMA_COL = 'Nama'
-TARGET_EMAIL_COL = 'email'
-TARGET_NIB_COL = 'NIB'
 
 
 def clean_nama(text):
@@ -41,13 +42,37 @@ def normalize_email(value):
     return str(value).strip().lower()
 
 
+def validate_columns(df, required_columns, df_name):
+    """
+    Mengecek apakah semua kolom yang dibutuhkan tersedia di DataFrame.
+    """
+    missing_columns = [col for col in required_columns if col not in df.columns]
+    if missing_columns:
+        raise ValueError(
+            f"Kolom berikut tidak ditemukan pada {df_name}: {missing_columns}. "
+            f"Kolom tersedia: {list(df.columns)}"
+        )
+
+
 def get_best_name_match(target_name, base_choices):
     if not target_name:
         return None, 0, 0, 0, 0
 
-    token_set = rapidfuzz.process.extractOne(target_name, base_choices, scorer=rapidfuzz.fuzz.token_set_ratio)
-    token_sort = rapidfuzz.process.extractOne(target_name, base_choices, scorer=rapidfuzz.fuzz.token_sort_ratio)
-    partial = rapidfuzz.process.extractOne(target_name, base_choices, scorer=rapidfuzz.fuzz.partial_ratio)
+    token_set = rapidfuzz.process.extractOne(
+        target_name,
+        base_choices,
+        scorer=rapidfuzz.fuzz.token_set_ratio
+    )
+    token_sort = rapidfuzz.process.extractOne(
+        target_name,
+        base_choices,
+        scorer=rapidfuzz.fuzz.token_sort_ratio
+    )
+    partial = rapidfuzz.process.extractOne(
+        target_name,
+        base_choices,
+        scorer=rapidfuzz.fuzz.partial_ratio
+    )
 
     candidates = {}
 
@@ -79,22 +104,20 @@ def get_best_name_match(target_name, base_choices):
     )
 
 
-def load_data(path, sheet_base='Sheet1', sheet_target='target', df_base_deduplicated=None):
-    """
-    Load data dari Excel, atau gunakan df_base_deduplicated jika sudah tersedia
-    """
-    if df_base_deduplicated is not None:
-        df_base = df_base_deduplicated.copy()
-    else:
-        df_base = pd.read_excel(path, sheet_name=sheet_base)
-    
-    df_target = pd.read_excel(path, sheet_name=sheet_target)
-    return df_base, df_target
-
-
 def prepare_dataframes(df_base, df_target):
     df_base = df_base.copy()
     df_target = df_target.copy()
+
+    validate_columns(
+        df_base,
+        [BASE_NAMA_COL, BASE_EMAIL_COL, BASE_EMAIL_COL2, BASE_NIB_COL],
+        'df_base'
+    )
+    validate_columns(
+        df_target,
+        [TARGET_NAMA_COL, TARGET_EMAIL_COL, TARGET_NIB_COL],
+        'df_target'
+    )
 
     df_base['nama_clean'] = df_base[BASE_NAMA_COL].apply(clean_nama)
     df_target['nama_clean'] = df_target[TARGET_NAMA_COL].apply(clean_nama)
@@ -112,24 +135,6 @@ def prepare_dataframes(df_base, df_target):
 def match_records(df_base, df_target, score_threshold=90):
     base_name_choices = df_base['nama_clean'].fillna('').tolist()
 
-    base_by_nib = (
-        df_base[df_base['nib_clean'] != '']
-        .drop_duplicates('nib_clean')
-        .set_index('nib_clean')
-    )
-
-    base_by_email = (
-        df_base[df_base['email_clean'] != '']
-        .drop_duplicates('email_clean')
-        .set_index('email_clean')
-    )
-
-    base_by_email2 = (
-        df_base[df_base['email_clean2'] != '']
-        .drop_duplicates('email_clean2')
-        .set_index('email_clean2')
-    )
-
     matches = []
 
     for target_idx, target_row in df_target.iterrows():
@@ -144,17 +149,17 @@ def match_records(df_base, df_target, score_threshold=90):
         target_email = target_row['email_clean']
         target_name = target_row['nama_clean']
 
-        if target_nib and target_nib in base_by_nib.index:
+        if target_nib and target_nib in set(df_base['nib_clean']):
             match_idx = df_base.index[df_base['nib_clean'] == target_nib][0]
             match_method = 'NIB'
             final_score = 100
 
-        elif target_email and target_email in base_by_email2.index:
+        elif target_email and target_email in set(df_base['email_clean2']):
             match_idx = df_base.index[df_base['email_clean2'] == target_email][0]
             match_method = 'email2'
             final_score = 100
 
-        elif target_email and target_email in base_by_email.index:
+        elif target_email and target_email in set(df_base['email_clean']):
             match_idx = df_base.index[df_base['email_clean'] == target_email][0]
             match_method = 'email'
             final_score = 100
@@ -182,7 +187,6 @@ def match_records(df_base, df_target, score_threshold=90):
             'matched_nib': base_row.get(BASE_NIB_COL, ''),
             'matched_email': base_row.get(BASE_EMAIL_COL, ''),
             'matched_email2': base_row.get(BASE_EMAIL_COL2, ''),
-            # 'matched_email_used': base_row.get(BASE_EMAIL_COL2, '') if match_method == 'email2' else base_row.get(BASE_EMAIL_COL, ''),
             'token_set_score': token_set_score,
             'token_sort_score': token_sort_score,
             'partial_ratio_score': partial_ratio_score,
@@ -194,19 +198,38 @@ def match_records(df_base, df_target, score_threshold=90):
     return df_match
 
 
-def process_matching_file(path, sheet_base='Sheet1', sheet_target='target', score_threshold=90, df_base_deduplicated=None):
+def process_matching_file(
+    df_target,
+    df_base_deduplicated,
+    score_threshold=90
+):
     """
-    Main function untuk matching
-    Parameter df_base_deduplicated memungkinkan penggunaan base data yang sudah dideduplication
+    Main function untuk matching dari database.
+
+    Parameter:
+    - df_target: DataFrame target dari tabel database.
+    - df_base_deduplicated: DataFrame base yang sudah dideduplication.
+    - score_threshold: batas minimal skor matching.
+
+    Return:
+    - df_match
+    - total_target
     """
-    df_base, df_target = load_data(path, sheet_base, sheet_target, df_base_deduplicated)
+    df_base = df_base_deduplicated.copy()
+    df_target = df_target.copy()
+
     df_base, df_target = prepare_dataframes(df_base, df_target)
     df_match = match_records(df_base, df_target, score_threshold=score_threshold)
+
     return df_match, len(df_target)
 
 
 if __name__ == '__main__':
-    excel_path = r'data\hasil_fasih_api dan target.xlsx'
-    df_match, total_target = process_matching_file(excel_path)
-    print(df_match.head())
-    print(f'Total target rows: {total_target}')
+    print(
+        "File ini sekarang digunakan untuk matching berbasis DataFrame dari database.\n"
+        "Contoh penggunaan:\n"
+        "df_match, total_target = process_matching_file(\n"
+        "    df_target=df_target,\n"
+        "    df_base_deduplicated=df_base_deduplicated\n"
+        ")"
+    )
